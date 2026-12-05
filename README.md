@@ -9,7 +9,10 @@ A clean desktop client for Pandora Radio on Linux and Windows, laid out like Spo
 - Station list with **pinning**, a wide **search** that creates stations, **station deletion**, and a **Tune station** page (rename, add or remove seed artists, songs and genres, review and undo thumbs)
 - Upcoming songs buffer ahead of time, and any song in History can be replayed or rated
 - **Spell check** with suggestions in text fields, and an interface that scales down to small windows
-- Thumbs up / down, skip, seek, volume, media keys and the system now-playing widget
+- Thumbs up / down, skip, previous song, seek, volume, media keys and the system now-playing widget
+- **Tired of this song**, **Share**, a **sleep timer** and **pause at low battery**
+- Likes and dislikes synced from every station and shown on every song, with a **Likes** page listing them all
+- Covers checked to actually load, with a lookup for songs Pandora sends without working art
 - **Background playback**: close to the taskbar or the tray, start minimized, launch at login
 - Album-colour backdrop, accent colours, audio quality, history length and more in Settings
 - **Automatic updates** from GitHub Releases

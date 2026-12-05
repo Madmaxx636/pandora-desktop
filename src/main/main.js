@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, powerSaveBlocker, safeStorage, screen, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, clipboard, ipcMain, nativeImage, powerSaveBlocker, safeStorage, screen, session, shell } = require('electron');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -150,6 +150,42 @@ handle('station:removeSeed', (seedId) => api.removeSeed(seedId));
 handle('station:rename', (token, name) => api.renameStation(token, name));
 handle('track:unrate', (feedbackId) => api.removeRating(feedbackId));
 handle('track:rate', (station, track, up) => api.rate(station, track, up));
+handle('track:sleep', (track) => api.sleepSong(track));
+handle('art:lookup', (artist, title) => lookupArt(String(artist || '').slice(0, 200), String(title || '').slice(0, 200)));
+ipcMain.on('clipboard:write', (_e, text) => { if (typeof text === 'string') clipboard.writeText(text.slice(0, 2000)); });
+
+/* ---------- cover art for songs Pandora sends without any ---------- */
+
+// Apple's public iTunes Search finds a cover by artist and title (only those two are sent). Results,
+// including misses, are kept for the session so each song is looked up once.
+const artCache = new Map();
+const ART_CACHE_MAX = 300;
+const squash = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
+async function lookupArt(artist, title) {
+  if (!artist || !title) return null;
+  const key = `${squash(artist)}|${squash(title)}`;
+  if (artCache.has(key)) return artCache.get(key);
+  const url = `https://itunes.apple.com/search?${new URLSearchParams({ term: `${artist} ${title}`, media: 'music', entity: 'song', limit: '5' })}`;
+  let found = null;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return null; // don't cache a server hiccup
+    const { results = [] } = await res.json();
+    // Only take a hit by the same artist, so a similarly named song doesn't lend its cover.
+    const a = squash(artist);
+    const hit = results.find((r) => {
+      const b = squash(r.artistName || '');
+      return a && b && (a.includes(b) || b.includes(a)) && r.artworkUrl100;
+    });
+    found = hit ? hit.artworkUrl100.replace('100x100bb', '600x600bb') : null;
+  } catch {
+    return null;
+  }
+  if (artCache.size >= ART_CACHE_MAX) artCache.delete(artCache.keys().next().value);
+  artCache.set(key, found);
+  return found;
+}
 
 ipcMain.on('app:behavior', (_e, next) => setBehavior(next));
 ipcMain.on('app:nowPlaying', (_e, info) => {
@@ -213,6 +249,7 @@ function syncTray() {
     { label: nowPlaying.playing ? 'Pause' : 'Play', click: () => sendCommand('toggle') },
     { label: 'Skip', click: () => sendCommand('next') },
     { label: 'Thumbs up', click: () => sendCommand('like') },
+    { label: 'Tired of this song', enabled: !!nowPlaying.title, click: () => sendCommand('tired') },
     { type: 'separator' },
     { label: 'Show Pandora', click: showWindow },
     { label: 'Quit', click: () => { quitting = true; app.quit(); } },

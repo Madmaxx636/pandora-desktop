@@ -29,6 +29,7 @@
     <nav class="nav">
       <button class="nav-item active" data-view="home"><svg viewBox="0 0 24 24"><path d="M12 3 3 10v11h6v-7h6v7h6V10z"/></svg>Home</button>
       <button class="nav-item" data-view="now"><svg viewBox="0 0 24 24"><path d="M12 3v10.6A4 4 0 1 0 14 17V7h5V3z"/></svg>Now Playing</button>
+      <button class="nav-item" data-view="thumbs"><svg viewBox="0 0 24 24"><path d="M2 10h4v11H2zm6 11V10l4-8c1.7 0 3 1.3 3 3v3h5.2c1.3 0 2.2 1.2 1.9 2.4l-1.8 8A2 2 0 0 1 18.3 21z"/></svg>Likes</button>
       <button class="nav-item" data-view="settings"><svg viewBox="0 0 24 24"><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.5 7.5 0 0 0-1.7-1L15 3.4h-4L10.6 6a7.5 7.5 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.5 7.5 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.5 7.5 0 0 0 1.7-1l2.4 1 2-3.4zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg>Settings</button>
     </nav>
     <div class="side-head">
@@ -59,6 +60,17 @@
     <!-- Search results (wide) -->
     <section id="view-search" class="view hidden">
       <div id="searchResults"></div>
+    </section>
+
+    <!-- Liked and disliked songs from every station -->
+    <section id="view-thumbs" class="view hidden">
+      <h2 class="view-title">Likes &amp; dislikes</h2>
+      <div class="lib-bar">
+        <div class="seg"><button id="libUp" class="on">Liked</button><button id="libDown">Disliked</button></div>
+        <button id="libSync" class="set-btn">Sync</button>
+      </div>
+      <p class="muted tune-help">Every song you've thumbed up or down on any station, as Pandora has them. Remove one here to undo the rating.</p>
+      <div id="libList" class="tracklist"></div>
     </section>
 
     <!-- Settings -->
@@ -124,6 +136,14 @@
             <div class="hero-sub"><span id="heroArtist"></span></div>
             <div class="hero-album muted" id="heroAlbum"></div>
             <div id="heroRating" class="rating"></div>
+            <div class="hero-actions">
+              <button id="tiredBtn" class="chip" title="Pandora won't play this song on any station for about a month">Tired of this song</button>
+              <button id="shareBtn" class="chip" title="Copy the song's title, artist, album, station and Pandora link">Share</button>
+              <div class="sleep-wrap">
+                <button id="sleepBtn" class="chip" aria-haspopup="menu">Sleep timer</button>
+                <div id="sleepMenu" class="sleep-menu hidden" role="menu"></div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -152,11 +172,12 @@
       </div>
       <button id="upBtn" class="icon-btn" title="Thumbs up" aria-label="Thumbs up"><svg viewBox="0 0 24 24"><path d="M2 10h4v11H2zm6 11V10l4-8c1.7 0 3 1.3 3 3v3h5.2c1.3 0 2.2 1.2 1.9 2.4l-1.8 8A2 2 0 0 1 18.3 21z"/></svg></button>
       <button id="downBtn" class="icon-btn" title="Thumbs down (skips)" aria-label="Thumbs down (skips)"><svg viewBox="0 0 24 24" style="transform:rotate(180deg)"><path d="M2 10h4v11H2zm6 11V10l4-8c1.7 0 3 1.3 3 3v3h5.2c1.3 0 2.2 1.2 1.9 2.4l-1.8 8A2 2 0 0 1 18.3 21z"/></svg></button>
+      <button id="barTiredBtn" class="icon-btn" title="Tired of this song (Pandora won't play it for about a month)" aria-label="Tired of this song"><svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 2a8 8 0 0 1 6.3 12.9L7.1 5.7A8 8 0 0 1 12 4zM4 12c0-1.8.6-3.5 1.7-4.9l11.2 11.2A8 8 0 0 1 4 12z"/></svg></button>
     </div>
 
     <div class="p-center">
       <div class="controls">
-        <button id="replayBtn" class="icon-btn" title="Replay" aria-label="Replay"><svg viewBox="0 0 24 24"><path d="M12 5V1L7 6l5 5V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z"/></svg></button>
+        <button id="replayBtn" class="icon-btn" title="Previous song (restarts this one once it has played a few seconds)" aria-label="Previous song"><svg viewBox="0 0 24 24"><path d="M12 5V1L7 6l5 5V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z"/></svg></button>
         <button id="playBtn" class="play-btn" title="Play / Pause" aria-label="Play / Pause"><svg id="playIcon" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>
         <button id="skipBtn" class="icon-btn" title="Skip" aria-label="Skip"><svg viewBox="0 0 24 24"><path d="M6 6l9 6-9 6zm11 0h2v12h-2z"/></svg></button>
       </div>

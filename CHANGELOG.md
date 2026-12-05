@@ -2,6 +2,25 @@
 
 All notable changes to Pandora Desktop. Each release's notes on GitHub repeat its entry here, with SHA-256 checksums for the installers.
 
+## 1.0.13 - 2026-12-05
+
+Features brought over from Pandora Paper, the Android version:
+
+- **Tired of this song** on the player bar, the Now Playing page and the tray menu: Pandora stops playing that song on any station for about a month, and it's skipped straight away.
+- **Likes and dislikes now show correctly everywhere.** A rating belongs to the song, not to one play of it, so a song you liked on any station (or on the web or phone) shows as liked in Now Playing, Up next and History. Songs are matched ignoring bracketed notes like "(Remastered 2011)" or "(Live)" and "feat." tails, which Pandora words differently in a playlist and in your rated list.
+- Your likes and dislikes are saved on this computer, so they show straight away after a restart. They're synced from every station when you sign in. A station that fails to load is tried once more, and when every station loads, ratings removed elsewhere disappear here too.
+- New **Likes** page: every song you've thumbed up or down, with the station it was rated on. Remove a rating there to undo it, or press Sync to fetch the lists again.
+- Removing a rating now works on songs that arrived already rated. Before, it said to use Tune station instead.
+- **Share** copies the song's title, artist, album, station and Pandora link (when Pandora gives one), ready to paste anywhere.
+- **Sleep timer**: pause after 15, 30, 45, 60 or 90 minutes, or at the end of the current song. The button shows the minutes left.
+- **Pause at low battery** (Settings → Playback, off by default): on a laptop running on battery, pauses once at 20% or 10%. It won't pause again until the laptop has been plugged in.
+- **Missing covers are filled in.** Every song's art is now checked to actually load. If Pandora's links are dead or missing, the cover is looked up with Apple's iTunes Search (only the artist and title are sent), and the station's art is used if that finds nothing. You can turn the lookup off in Settings → Appearance.
+- The Replay button now goes back to the previous song if the current one has played for less than 3 seconds. Otherwise it restarts the current song. Press Skip to return. The ← key and the media keys' Previous do the same.
+- If your connection drops, playback waits and picks up where it stopped when the connection comes back, instead of skipping through songs that can't load.
+- When two songs in a row fail to play, the app fetches fresh song links instead of trying the rest of the old queue.
+- The app now logs in again by itself when Pandora's partner session expires, not only when your user session does.
+- Electron updated to 45.6.1.
+
 ## 1.0.12 - 2026-11-26
 
 - The window now reopens at the size and position you left it, including maximised.

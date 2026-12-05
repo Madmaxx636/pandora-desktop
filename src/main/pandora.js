@@ -1,6 +1,8 @@
 // Client for Pandora's unofficial JSON v5 API (http://6xq.net/playground/pandora-apidoc/json/).
 const HOST = 'tuner.pandora.com';
 const INVALID_AUTH_TOKEN = 1001;
+// Also sent when the partner session behind a still-valid user login has expired.
+const INVALID_PARTNER_LOGIN = 1002;
 const REQUEST_TIMEOUT_MS = 20000;
 
 // Public "android" partner credentials, as documented in the API write-up above.
@@ -128,6 +130,7 @@ class PandoraApi {
           audioUrl,
           stationToken,
           rating: o.songRating || 0,
+          shareUrl: o.songDetailUrl ? o.songDetailUrl.replace(/^http:/, 'https:') : null,
         };
       })
       .filter(Boolean);
@@ -202,6 +205,11 @@ class PandoraApi {
     return this.authed('station.deleteStation', { stationToken });
   }
 
+  // "Tired of this song": Pandora won't play it on any station for about a month.
+  sleepSong(trackToken) {
+    return this.authed('user.sleepSong', { trackToken });
+  }
+
   async rate(stationToken, trackToken, isPositive) {
     const r = await this.authed('station.addFeedback', { stationToken, trackToken, isPositive });
     return r.feedbackId || null;
@@ -211,7 +219,7 @@ class PandoraApi {
     try {
       return await this.call(method, { ...args });
     } catch (e) {
-      if (e.code !== INVALID_AUTH_TOKEN || !this.saved) throw e;
+      if ((e.code !== INVALID_AUTH_TOKEN && e.code !== INVALID_PARTNER_LOGIN) || !this.saved) throw e;
       await this.login(this.saved.username, this.saved.password);
       return this.call(method, { ...args });
     }

@@ -18,6 +18,8 @@ const DEFAULTS = {
   resume: false,
   thumbsDownSkips: true,
   notify: false,
+  batteryPause: 0,
+  artLookup: true,
   accent: '#3b6bff',
   tint: true,
   sort: 'pandora',
@@ -40,6 +42,8 @@ const SCHEMA = [
     { key: 'resume', label: 'Resume on launch', desc: 'Start your last station when the app opens.', type: 'toggle' },
     { key: 'thumbsDownSkips', label: 'Thumbs down skips', desc: 'Skip the song right after thumbing it down.', type: 'toggle' },
     { key: 'notify', label: 'Song notifications', desc: 'Show a desktop notification when the song changes.', type: 'toggle' },
+    { key: 'batteryPause', label: 'Pause at low battery', desc: 'On a laptop running on battery, pause once the charge drops this low.', type: 'seg',
+      options: [[0, 'Off'], [20, '20%'], [10, '10%']] },
   ] },
   { title: 'Stations', rows: [
     { key: 'sort', label: 'Sort stations', desc: 'Pinned stations always come first.', type: 'seg',
@@ -51,6 +55,7 @@ const SCHEMA = [
   { title: 'Appearance', rows: [
     { key: 'accent', label: 'Accent colour', type: 'swatches',
       options: ['#3b6bff', '#8b5cf6', '#22c55e', '#ec4899', '#f97316', '#ef4444'] },
+    { key: 'artLookup', label: 'Find missing covers', desc: 'When Pandora sends a song without working cover art, look it up with Apple’s iTunes Search (only the artist and title are sent). Otherwise the station’s art is used.', type: 'toggle' },
     { key: 'tint', label: 'Album colour backdrop', desc: 'Tint the page with the current album’s colour.', type: 'toggle' },
     { key: 'uiScale', label: 'Interface scale', desc: 'Auto shrinks the interface to fit small windows and leaves it at normal size otherwise. Pick a percentage to fix it.', type: 'seg',
       options: [['auto', 'Auto'], [0.85, '85%'], [1, '100%'], [1.15, '115%'], [1.3, '130%']] },
@@ -69,7 +74,7 @@ const SCHEMA = [
   ] },
   { title: 'Keyboard', rows: [
     { key: 'shortcuts', label: 'Keyboard shortcuts', type: 'toggle' },
-    { type: 'keys', keys: [['Space', 'Play / pause'], ['→', 'Skip'], ['↑', 'Thumbs up'], ['↓', 'Thumbs down'],
+    { type: 'keys', keys: [['Space', 'Play / pause'], ['←', 'Previous song'], ['→', 'Skip'], ['↑', 'Thumbs up'], ['↓', 'Thumbs down'],
       ['M', 'Mute'], ['/', 'Search']] },
   ] },
 ];
@@ -241,7 +246,7 @@ function tintFrom(urls) {
 
 /* ---------- views ---------- */
 
-const VIEWS = ['home', 'search', 'now', 'settings', 'tune'];
+const VIEWS = ['home', 'search', 'now', 'thumbs', 'settings', 'tune'];
 let lastView = 'home';
 
 function showView(name) {
@@ -253,6 +258,7 @@ function showView(name) {
   // The Tune page has its own "Add variety" search; the main one would start a new station, so hide it there.
   $('main').classList.toggle('no-search', name === 'tune');
   if (name !== 'search' && $('searchInput').value) clearSearch();
+  if (name === 'thumbs') { renderLibrary(); if (!library.loaded) syncLibrary(); }
 }
 document.querySelectorAll('.nav-item').forEach((b) => b.addEventListener('click', () => showView(b.dataset.view)));
 
@@ -389,7 +395,7 @@ function rateButtons(t, onPlay) {
     wrap.append(play);
   }
   for (const [positive, name] of [[true, 'thumbs up'], [false, 'thumbs down']]) {
-    const on = t.rating === (positive ? 1 : -1);
+    const on = positive ? isLiked(t) : isDisliked(t);
     const b = el('button', { className: 't-thumb' + (positive ? '' : ' down') + (on ? ' on' : ''), title: on ? `Remove ${name}` : name });
     b.innerHTML = ICON.thumb;
     b.addEventListener('click', (e) => { e.stopPropagation(); rateTrack(t, positive); });
@@ -398,8 +404,146 @@ function rateButtons(t, onPlay) {
   return wrap;
 }
 
-const isLiked = (t) => !!t && t.rating === 1;
-const isDisliked = (t) => !!t && t.rating === -1;
+/* ---------- likes & dislikes ---------- */
+
+// Pandora words the same song differently in a playlist and in your rated list ("Song (Remastered)",
+// "Artist feat. X"), and gives every play a new track token. So a rating belongs to the song, matched on
+// artist and title reduced to letters and digits without bracketed notes or a "feat." tail.
+const BRACKETS = /[([][^)\]]*[)\]]/g;
+const FEATURING = /\b(feat|featuring|ft)\b.*/;
+const lettersOnly = (s) => s.replace(/[^\p{L}\p{N}]/gu, '');
+function simplify(text) {
+  const lower = String(text || '').toLowerCase();
+  return lettersOnly(lower.replace(BRACKETS, ' ').replace(FEATURING, '')) || lettersOnly(lower);
+}
+const ratingKey = (t) => `${simplify(t.artist)}|${simplify(t.title)}`;
+
+// Rating key -> feedback id (empty when Pandora hasn't told us the id yet). Kept on disk so ratings show
+// straight away after a restart, before the sync with Pandora finishes.
+const ratings = { loved: store.get('loved', {}), banned: store.get('banned', {}) };
+// Every thumbed song across your stations, as Pandora lists them: { id, title, artist, album, artUrls, stationToken, stationName }.
+const library = { up: [], down: [], loading: false, loaded: false, view: 'up' };
+
+const isLiked = (t) => !!t && ratingKey(t) in ratings.loved;
+const isDisliked = (t) => !!t && ratingKey(t) in ratings.banned;
+
+function saveRatings() {
+  store.set('loved', ratings.loved);
+  store.set('banned', ratings.banned);
+}
+
+/** Records ratings a song arrived with: Pandora marks playlist songs you've thumbed up, and older saved history carries its own. */
+function noteRated(tracks) {
+  let changed = false;
+  for (const t of tracks) {
+    if (!t.rating) continue;
+    const key = ratingKey(t);
+    const [mine, other] = t.rating > 0 ? [ratings.loved, ratings.banned] : [ratings.banned, ratings.loved];
+    if (key in mine || key in other) continue;
+    mine[key] = t.feedbackId || '';
+    changed = true;
+  }
+  if (changed) saveRatings();
+}
+
+/**
+ * Folds thumbs from Pandora into the saved ratings. Pandora is the source of truth and also supplies the
+ * feedback ids needed to undo a rating. With `complete` (every station answered) the lists are replaced,
+ * so a rating removed on the web or phone disappears here too.
+ */
+function mergeFeedback(up, down, complete = false) {
+  const upIds = Object.fromEntries(up.map((f) => [ratingKey(f), f.id]));
+  const downIds = Object.fromEntries(down.map((f) => [ratingKey(f), f.id]));
+  const merge = (mine, fresh, other) => {
+    const out = complete ? { ...fresh } : { ...mine, ...fresh };
+    for (const k of Object.keys(other)) delete out[k];
+    return out;
+  };
+  ratings.loved = merge(ratings.loved, upIds, downIds);
+  ratings.banned = merge(ratings.banned, downIds, upIds);
+  saveRatings();
+}
+
+// Before 1.0.13 a rating lived only on the saved History entry; read those once into the saved ratings.
+if (!store.get('ratingsMigrated', false)) {
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k.startsWith('history:')) noteRated(store.get(k, []));
+    }
+  } catch {}
+  store.set('ratingsMigrated', true);
+}
+
+const RATED_STATION_RETRIES = 1;
+
+/** Pulls the thumbs from every station (four at a time, each retried once) into the library and saved ratings. */
+async function syncLibrary() {
+  if (library.loading) return library.loading;
+  const stations = state.stations.filter((s) => !s.isQuickMix);
+  if (!stations.length) return;
+  library.loading = (async () => {
+    renderLibrary();
+    const results = [];
+    let next = 0;
+    const worker = async () => {
+      while (next < stations.length) {
+        const s = stations[next++];
+        for (let attempt = 0; attempt <= RATED_STATION_RETRIES; attempt++) {
+          try {
+            const d = await api(window.pandora.stationDetail(s.token));
+            const tag = (f) => ({ ...f, stationToken: s.token, stationName: s.name });
+            results.push({ up: d.up.map(tag), down: d.down.map(tag) });
+            break;
+          } catch {}
+        }
+      }
+    };
+    await Promise.all([1, 2, 3, 4].map(worker));
+    if (!results.length) { toast('Couldn\u2019t load your liked and disliked songs'); return; }
+    const dedupe = (list) => [...new Map(list.map((f) => [ratingKey(f), f])).values()];
+    library.up = dedupe(results.flatMap((r) => r.up));
+    library.down = dedupe(results.flatMap((r) => r.down));
+    library.loaded = true;
+    mergeFeedback(library.up, library.down, results.length === stations.length);
+    renderBar();
+    renderNow();
+  })().finally(() => { library.loading = false; renderLibrary(); });
+  return library.loading;
+}
+
+/** A rating made on a song with no known feedback id (it arrived already rated): find the id on its station. */
+async function findFeedbackId(t) {
+  if (!t.stationToken) throw new Error('Pandora didn\u2019t say which station rated this song');
+  const d = await api(window.pandora.stationDetail(t.stationToken));
+  mergeFeedback(d.up, d.down);
+  const key = ratingKey(t);
+  const hit = [...d.up, ...d.down].find((f) => ratingKey(f) === key);
+  if (!hit) throw new Error('Couldn\u2019t find that rating on Pandora');
+  return hit.id;
+}
+
+function renderLibrary() {
+  const liked = library.up.filter(isLiked);
+  const disliked = library.down.filter(isDisliked);
+  $('libUp').textContent = `Liked (${liked.length})`;
+  $('libDown').textContent = `Disliked (${disliked.length})`;
+  $('libUp').classList.toggle('on', library.view === 'up');
+  $('libDown').classList.toggle('on', library.view === 'down');
+  $('libSync').textContent = library.loading ? 'Syncing\u2026' : 'Sync';
+  $('libSync').disabled = !!library.loading;
+  const list = library.view === 'up' ? liked : disliked;
+  const rows = list.map((f) => trackRow(f, {
+    badge: f.stationName,
+    onRemove: () => rateTrack(f, library.view === 'up'),
+    removeTitle: library.view === 'up' ? 'Remove thumbs up' : 'Remove thumbs down',
+  }));
+  const empty = library.loading ? 'Loading your thumbs from Pandora\u2026' : library.view === 'up' ? 'Songs you thumb up show up here.' : 'Songs you thumb down show up here.';
+  $('libList').replaceChildren(...(rows.length ? rows : [el('div', { className: 'none', textContent: empty })]));
+}
+$('libUp').addEventListener('click', () => { library.view = 'up'; renderLibrary(); });
+$('libDown').addEventListener('click', () => { library.view = 'down'; renderLibrary(); });
+$('libSync').addEventListener('click', () => syncLibrary());
 
 // Up next shows this many songs; History shows this many and tucks the older ones behind "Show more".
 const UP_NEXT_SHOWN = 5;
@@ -426,6 +570,7 @@ function renderNow() {
   if (isLiked(t)) rating.append(svgNode(ICON.thumb), 'You thumbed this up');
   else if (isDisliked(t)) rating.append(svgNode(ICON.thumb), 'You thumbed this down');
   rating.classList.toggle('down', isDisliked(t));
+  renderSleep();
 
   const up = state.queue.slice(0, UP_NEXT_SHOWN).map((q) => trackRow(q, { rateable: true }));
   $('upNext').replaceChildren(...(up.length ? up : [el('div', { className: 'none', textContent: 'Loading more songs…' })]));
@@ -447,7 +592,7 @@ function renderBar() {
   setArt($('barArt'), t?.artUrls);
   $('upBtn').classList.toggle('on', isLiked(t));
   $('downBtn').classList.toggle('on', isDisliked(t));
-  $('upBtn').disabled = $('downBtn').disabled = $('skipBtn').disabled = !t;
+  $('upBtn').disabled = $('downBtn').disabled = $('skipBtn').disabled = $('barTiredBtn').disabled = !t;
   document.title = t ? `${t.title} • ${t.artist}` : 'Pandora';
 }
 
@@ -476,8 +621,11 @@ function fillQueue() {
       const tracks = await api(window.pandora.playlist(station.token, settings.quality));
       const fetchedAt = Date.now();
       if (state.station === station) {
-        state.queue.push(...tracks.map((t) => ({ ...t, fetchedAt })));
+        const fresh = tracks.map((t) => ({ ...t, fetchedAt }));
+        state.queue.push(...fresh);
+        noteRated(fresh);
         preloadUpcoming();
+        fresh.forEach(ensureArt);
       }
     } finally {
       if (filling?.promise === promise) filling = null;
@@ -488,6 +636,7 @@ function fillQueue() {
 }
 
 function stopPlayback() {
+  setSleep(0);
   clearPreload();
   audio.pause();
   audio.removeAttribute('src');
@@ -516,7 +665,7 @@ async function playStation(s) {
   } catch (e) { toast(e.message); }
 }
 
-async function next(record = true) {
+async function next(record = true, autoplay = true) {
   if (!state.station) return;
   if (state.queue.length && Date.now() - state.queue[0].fetchedAt > STALE_MS) {
     state.queue = [];
@@ -531,12 +680,13 @@ async function next(record = true) {
     saveHistory();
   }
   state.track = t;
-  startTrack(t);
+  startTrack(t, autoplay);
   renderBar();
   renderNow();
   tintFrom(t.artUrls);
   updateMediaSession();
-  notifyTrack(t);
+  ensureArt(t);
+  if (autoplay) notifyTrack(t);
   pushNowPlaying();
   if (state.queue.length < QUEUE_TARGET) fillQueue().then(renderNow).catch(() => {});
 }
@@ -568,6 +718,32 @@ function replayTrack(t) {
   pushNowPlaying();
 }
 
+/**
+ * The Replay button: restarts the song once it has played a few seconds, otherwise steps back to the song
+ * before it. The song you left goes back to the front of Up next, so pressing Skip returns to it.
+ */
+function previousTrack() {
+  if (!state.track) return;
+  if (audio.currentTime > 3 || !state.history.length) {
+    audio.currentTime = 0;
+    audio.play().catch(() => {});
+    return;
+  }
+  const prev = state.history.shift();
+  state.queue.unshift(state.track);
+  prev.replayed = true;
+  state.track = prev;
+  state.failures = 0;
+  saveHistory();
+  startTrack(prev);
+  preloadUpcoming();
+  renderBar();
+  renderNow();
+  tintFrom(prev.artUrls);
+  updateMediaSession();
+  pushNowPlaying();
+}
+
 async function skip() {
   try { await next(); } catch (e) { toast(e.message); }
 }
@@ -578,19 +754,29 @@ async function skip() {
  */
 async function rateTrack(t, positive) {
   if (!t) return;
-  const want = positive ? 1 : -1;
+  const key = ratingKey(t);
+  // Read the maps fresh after every await: a sync or lookup in between replaces them.
+  const mine = () => (positive ? ratings.loved : ratings.banned);
+  const other = () => (positive ? ratings.banned : ratings.loved);
   const wasCurrent = t === state.track;
+  let skipNow = false;
   try {
-    if (t.rating === want) {
-      if (!t.feedbackId) { toast('Remove this rating from Tune station'); return; }
-      await api(window.pandora.unrate(t.feedbackId));
-      t.rating = 0;
-      delete t.feedbackId;
+    if (key in mine()) {
+      // Library rows are Pandora's own feedback entries, so their id is the feedback id.
+      const id = mine()[key] || (t.stationName && t.id ? t.id : await findFeedbackId(t));
+      await api(window.pandora.unrate(id));
+      delete mine()[key];
       toast(positive ? 'Thumbs up removed' : 'Thumbs down removed');
     } else {
       const feedbackId = await api(window.pandora.rate(t.stationToken, t.id, positive));
-      t.rating = want;
-      if (feedbackId) t.feedbackId = feedbackId; else delete t.feedbackId;
+      mine()[key] = feedbackId || '';
+      delete other()[key];
+      const station = state.stations.find((s) => s.token === t.stationToken);
+      const entry = { id: feedbackId || '', title: t.title, artist: t.artist, album: t.album, artUrls: t.artUrls, stationToken: t.stationToken, stationName: station?.name || '' };
+      const [add, drop] = positive ? [library.up, library.down] : [library.down, library.up];
+      if (!add.some((f) => ratingKey(f) === key)) add.unshift(entry);
+      const at = drop.findIndex((f) => ratingKey(f) === key);
+      if (at >= 0) drop.splice(at, 1);
       if (positive) {
         toast('Thumbs up. We\u2019ll play more like this.');
       } else {
@@ -602,16 +788,18 @@ async function rateTrack(t, positive) {
           if (state.queue.length < QUEUE_TARGET) fillQueue().then(renderNow).catch(() => {});
           toast('Got it. That one won\u2019t play.');
         } else if (wasCurrent && settings.thumbsDownSkips) {
+          skipNow = true;
           toast('Got it. Skipping and playing less like this.');
         } else {
           toast('Got it. We\u2019ll play less like this.');
         }
       }
     }
-    saveHistory();
+    saveRatings();
     renderBar();
     renderNow();
-    if (wasCurrent && t.rating === -1 && settings.thumbsDownSkips) await skip();
+    renderLibrary();
+    if (skipNow) await skip();
   } catch (e) { toast(e.message); }
 }
 
@@ -626,7 +814,7 @@ $('playBtn').addEventListener('click', togglePlay);
 $('skipBtn').addEventListener('click', skip);
 $('upBtn').addEventListener('click', () => rate(true));
 $('downBtn').addEventListener('click', () => rate(false));
-$('replayBtn').addEventListener('click', () => { audio.currentTime = 0; });
+$('replayBtn').addEventListener('click', previousTrack);
 $('refreshBtn').addEventListener('click', () => loadStations().catch((e) => toast(e.message)));
 
 /** Wires an audio element's events to the player; events from any element that isn't the current one are ignored. */
@@ -634,8 +822,11 @@ function wireAudio(a) {
   const live = (fn) => (e) => { if (a === audio) fn(e); };
   a.addEventListener('play', live(syncPlayIcon));
   a.addEventListener('pause', live(syncPlayIcon));
-  a.addEventListener('playing', live(() => { state.failures = 0; if (state.track) delete state.track.replayed; }));
-  a.addEventListener('ended', live(skip));
+  a.addEventListener('playing', live(() => { window.dispatchEvent(new Event('pandora:playing')); waitingForNetwork = false; state.failures = 0; if (state.track) delete state.track.replayed; }));
+  a.addEventListener('ended', live(() => {
+    if (sleep.endOfSong) { setSleep(0); next(true, false).catch((e) => toast(e.message)); toast('Sleep timer: stopped after that song'); }
+    else skip();
+  }));
   a.addEventListener('timeupdate', live(updateTime));
   a.addEventListener('durationchange', live(updateTime));
   a.addEventListener('error', live(() => {
@@ -649,7 +840,15 @@ function wireAudio(a) {
       skip();
       return;
     }
+    // Offline: wait for the connection instead of burning through the queue.
+    if (!navigator.onLine) {
+      waitingForNetwork = true;
+      toast('Connection lost. Playback picks up again when it\u2019s back.');
+      return;
+    }
     state.failures++;
+    // Several songs failing usually means their links expired together; fetch fresh ones.
+    if (state.failures >= 2) { state.queue = []; clearPreload(); }
     if (state.failures >= 3) {
       a.pause();
       toast(`Playback keeps failing (${names[err?.code] || 'unknown error'}). Stopped.`);
@@ -703,7 +902,7 @@ function clearPreload() {
   for (const id of [...preloaded.keys()]) releasePreload(id);
 }
 
-function startTrack(t) {
+function startTrack(t, autoplay = true) {
   const prev = audio;
   let a = preloaded.get(t.id);
   preloaded.delete(t.id);
@@ -714,6 +913,7 @@ function startTrack(t) {
   audio = a;
   if (prev !== a) discardAudio(prev);
   updateTime();
+  if (!autoplay) { syncPlayIcon(); return; }
   // AbortError is a skip mid-load; NotSupportedError is a dead stream, which the element's error event reports.
   a.play().catch((e) => { if (e.name !== 'AbortError' && e.name !== 'NotSupportedError') toast(`Couldn\u2019t start playback: ${e.message}`); });
 }
@@ -727,6 +927,7 @@ window.pandora.onCommand((cmd) => {
   if (cmd === 'toggle') togglePlay();
   else if (cmd === 'next') skip();
   else if (cmd === 'like') rate(true);
+  else if (cmd === 'tired') tiredOfSong();
 });
 
 function syncPlayIcon() {
@@ -783,7 +984,7 @@ if ('mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('play', () => audio.play());
   navigator.mediaSession.setActionHandler('pause', () => audio.pause());
   navigator.mediaSession.setActionHandler('nexttrack', skip);
-  navigator.mediaSession.setActionHandler('previoustrack', () => { audio.currentTime = 0; });
+  navigator.mediaSession.setActionHandler('previoustrack', previousTrack);
   navigator.mediaSession.setActionHandler('seekto', (d) => { if (audio.duration && d.seekTime != null) audio.currentTime = d.seekTime; });
 }
 
@@ -797,11 +998,167 @@ window.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT') { if (e.key === 'Escape') clearSearch(); return; }
   if (e.repeat) return;
   const handled = {
-    Space: togglePlay, ArrowRight: skip, ArrowUp: () => rate(true), ArrowDown: () => rate(false),
+    Space: togglePlay, ArrowLeft: previousTrack, ArrowRight: skip, ArrowUp: () => rate(true), ArrowDown: () => rate(false),
     KeyM: toggleMute, Slash: () => $('searchInput').focus(),
   }[e.code];
   if (handled) { e.preventDefault(); handled(); }
 });
+
+/* ---------- tired, share ---------- */
+
+async function tiredOfSong() {
+  const t = state.track;
+  if (!t) return;
+  try {
+    await api(window.pandora.sleepSong(t.id));
+    toast('Got it. Pandora won\u2019t play this song for about a month.');
+    if (state.track === t) await skip();
+  } catch (e) { toast(e.message); }
+}
+
+function shareText(t, station) {
+  const lines = [`\u266A ${t.title}${t.artist ? ` \u2014 ${t.artist}` : ''}`];
+  if (t.album) lines.push(`Album: ${t.album}`);
+  if (station?.name) lines.push(`Station: ${station.name}`);
+  lines.push('Heard on Pandora');
+  if (t.shareUrl) lines.push(t.shareUrl);
+  return lines.join('\n');
+}
+
+$('tiredBtn').addEventListener('click', tiredOfSong);
+$('barTiredBtn').addEventListener('click', tiredOfSong);
+$('shareBtn').addEventListener('click', () => {
+  if (!state.track) return;
+  window.pandora.copyText(shareText(state.track, state.station));
+  toast('Song details copied. Paste them anywhere to share.');
+});
+
+/* ---------- sleep timer ---------- */
+
+const SLEEP_OPTIONS = [[15, '15 minutes'], [30, '30 minutes'], [45, '45 minutes'], [60, '1 hour'], [90, '1 hour 30'], ['end', 'End of this song']];
+const sleep = { endsAt: 0, endOfSong: false, timer: null, tick: null };
+
+function setSleep(choice) {
+  clearTimeout(sleep.timer);
+  clearInterval(sleep.tick);
+  Object.assign(sleep, { endsAt: 0, endOfSong: false, timer: null, tick: null });
+  if (choice === 'end') {
+    sleep.endOfSong = true;
+  } else if (choice > 0) {
+    sleep.endsAt = Date.now() + choice * 60000;
+    sleep.timer = setTimeout(() => {
+      setSleep(0);
+      audio.pause();
+      toast('Sleep timer: paused');
+    }, choice * 60000);
+    sleep.tick = setInterval(renderSleep, 15000);
+  }
+  renderSleep();
+}
+
+function renderSleep() {
+  const b = $('sleepBtn');
+  const left = sleep.endsAt ? Math.max(1, Math.ceil((sleep.endsAt - Date.now()) / 60000)) : 0;
+  b.textContent = sleep.endOfSong ? 'Sleep: end of song' : left ? `Sleep: ${left} min` : 'Sleep timer';
+  b.classList.toggle('on', sleep.endOfSong || !!left);
+}
+
+function openSleepMenu() {
+  const menu = $('sleepMenu');
+  if (!menu.classList.contains('hidden')) { menu.classList.add('hidden'); return; }
+  const active = sleep.endOfSong || sleep.endsAt;
+  const items = [...SLEEP_OPTIONS, ...(active ? [[0, 'Turn off']] : [])].map(([val, label]) => {
+    const b = el('button', { textContent: label, role: 'menuitem', className: val === 'end' && sleep.endOfSong ? 'on' : '' });
+    b.addEventListener('click', () => {
+      menu.classList.add('hidden');
+      setSleep(val);
+      toast(val === 0 ? 'Sleep timer off' : val === 'end' ? 'Pausing after this song' : `Pausing in ${label}`);
+    });
+    return b;
+  });
+  menu.replaceChildren(...items);
+  menu.classList.remove('hidden');
+}
+$('sleepBtn').addEventListener('click', (e) => { e.stopPropagation(); openSleepMenu(); });
+document.addEventListener('click', (e) => { if (!e.target.closest('.sleep-wrap')) $('sleepMenu').classList.add('hidden'); });
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('sleepMenu').classList.add('hidden'); });
+
+/* ---------- low battery ---------- */
+
+let batteryTripped = false; // pause once per discharge, not again every time the level ticks down
+if (navigator.getBattery) {
+  navigator.getBattery().then((b) => {
+    const check = () => {
+      if (b.charging) { batteryTripped = false; return; }
+      const pct = Math.round(b.level * 100);
+      if (!settings.batteryPause || batteryTripped || pct > settings.batteryPause || audio.paused) return;
+      batteryTripped = true;
+      audio.pause();
+      toast(`Paused: battery at ${pct}%`);
+    };
+    b.addEventListener('levelchange', check);
+    b.addEventListener('chargingchange', check);
+    window.addEventListener('pandora:playing', check);
+  }).catch(() => {});
+}
+
+/* ---------- connection drops ---------- */
+
+let waitingForNetwork = false;
+window.addEventListener('online', () => {
+  const t = state.track;
+  // Resume a song that failed or stalled while offline, from where it stopped.
+  if (!t || !(waitingForNetwork || (!audio.paused && audio.readyState < 3))) return;
+  waitingForNetwork = false;
+  const at = audio.currentTime;
+  preloaded.delete(t.id);
+  startTrack(t);
+  audio.addEventListener('loadedmetadata', () => { if (at > 0) audio.currentTime = at; }, { once: true });
+  toast('Back online');
+});
+
+/* ---------- cover art ---------- */
+
+/** Resolves true if the image at url actually loads. */
+function imageLoads(url) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const done = (ok) => { clearTimeout(timer); img.onload = img.onerror = null; resolve(ok); };
+    const timer = setTimeout(() => done(false), 8000);
+    img.onload = () => done(img.naturalWidth > 0);
+    img.onerror = () => done(false);
+    img.src = url;
+  });
+}
+
+/**
+ * Makes sure a song has a cover that loads: Pandora's own art first, then (if allowed) a lookup by artist and
+ * title, then the station's art. Updates whatever is showing the song once it settles.
+ */
+async function ensureArt(t) {
+  if (!t || t.artChecked) return;
+  t.artChecked = true;
+  const station = state.station;
+  let good = null;
+  for (const url of t.artUrls || []) if (await imageLoads(url)) { good = url; break; }
+  if (good) {
+    if (good === t.artUrls[0]) return;
+    t.artUrls = [good];
+  } else {
+    let found = null;
+    if (settings.artLookup && t.artist && t.title) {
+      try { found = await api(window.pandora.lookupArt(t.artist, t.title)); } catch {}
+    }
+    t.artUrls = found ? [found] : station?.artUrl ? [station.artUrl] : [];
+  }
+  if (t === state.track) {
+    renderBar();
+    tintFrom(t.artUrls);
+    updateMediaSession();
+    saveHistory();
+  }
+  renderNow();
+}
 
 /* ---------- search ---------- */
 
@@ -919,8 +1276,18 @@ function renderTune() {
     $(countId).textContent = seeds.length || '';
     $(listId).replaceChildren(...(seeds.length ? seeds.map(seedRow) : [tuneNone(empty)]));
   }
+  const unrate = (list, f) => async () => {
+    const r = await window.pandora.unrate(f.id);
+    if (r.ok) {
+      delete (list === 'up' ? ratings.loved : ratings.banned)[ratingKey(f)];
+      saveRatings();
+      renderBar();
+      renderNow();
+    }
+    return r;
+  };
   const thumbRows = (list, items, label) => items.map((f) => trackRow(f,
-    { onRemove: () => dropFromTune(list, f, () => window.pandora.unrate(f.id), 'Rating removed'), removeTitle: label }));
+    { onRemove: () => dropFromTune(list, f, unrate(list, f), 'Rating removed'), removeTitle: label }));
   const up = thumbRows('up', d.up, 'Remove thumbs up');
   const down = thumbRows('down', d.down, 'Remove thumbs down');
   $('tuneUp').replaceChildren(...(up.length ? up : [tuneNone('Songs you thumb up will show here.')]));
@@ -933,6 +1300,7 @@ async function refreshTune(keepPlaceholders = false) {
   if (!s) return;
   try {
     const d = await api(window.pandora.stationDetail(s.token));
+    mergeFeedback(d.up, d.down);
     if (state.tuning !== s) return;
     const sig = JSON.stringify([d.seeds, d.up, d.down]);
     // Rows we added ourselves stay until Pandora's own copy shows up (placeholders only for the first sync).
@@ -1154,6 +1522,10 @@ window.pandora.updateStatus().then((u) => { updateInfo = u; if (state.view === '
 
 async function logout() {
   stopPlayback();
+  ratings.loved = {};
+  ratings.banned = {};
+  saveRatings();
+  Object.assign(library, { up: [], down: [], loaded: false });
   await window.pandora.logout();
   $('app').classList.add('hidden');
   $('login').classList.remove('hidden');
@@ -1205,6 +1577,7 @@ async function enterApp() {
   renderBar();
   renderNow();
   renderSettings();
+  syncLibrary().catch(() => {});
   const last = settings.resume && state.stations.find((s) => s.token === store.get('lastStation', null));
   if (last) playStation(last);
 }

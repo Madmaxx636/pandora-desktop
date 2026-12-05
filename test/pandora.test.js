@@ -117,3 +117,31 @@ test('search groups artists, songs and genres and drops hits without a token', a
   assert.deepEqual([r.artists.length, r.songs.length, r.genres.length], [1, 1, 1]);
   assert.equal(r.songs[0].subtitle, 'Miles');
 });
+
+test('an expired partner session also logs in again once', async () => {
+  const api = await ready();
+  let logins = 0;
+  api.login = async () => { logins++; };
+  mockFetch([fail(1002), ok({})]);
+  await api.authed('station.getPlaylist', {});
+  assert.equal(logins, 1);
+});
+
+test('playlist songs carry an https share link when Pandora gives one', async () => {
+  const api = await ready();
+  const song = (extra) => ({ trackToken: 't', songName: 'S', artistName: 'A', audioUrlMap: { highQuality: { audioUrl: 'u' } }, ...extra });
+  mockFetch([ok({ items: [song({ songDetailUrl: 'http://www.pandora.com/x' }), song({})] })]);
+  const [a, b] = await api.getPlaylist('s');
+  assert.equal(a.shareUrl, 'https://www.pandora.com/x');
+  assert.equal(b.shareUrl, null);
+});
+
+test('tired of this song sends the track token to user.sleepSong', async () => {
+  const api = await ready();
+  const calls = mockFetch([ok({})]);
+  await api.sleepSong('tok');
+  assert.equal(calls[0].url.searchParams.get('method'), 'user.sleepSong');
+  // Requests are encrypted with the encrypt key, so that key also reads them back.
+  const sent = JSON.parse(api.enc.decode(Uint8Array.from(Buffer.from(calls[0].body, 'hex'))));
+  assert.equal(sent.trackToken, 'tok');
+});
